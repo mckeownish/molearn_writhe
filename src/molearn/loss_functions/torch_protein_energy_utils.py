@@ -9,6 +9,102 @@
 # You should have received a copy of the GNU General Public License along with molearn ;
 # if not, write to the Free Software Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA 02111-1307 USA.
 
+"""
+AMBER Force Field Parameter Utilities for PyTorch-based Protein Energy Calculations
+
+This module provides utilities for parsing AMBER force field parameter files and setting up
+energy calculation components for protein structures. It enables physics-based energy
+evaluation using PyTorch tensors for differentiable molecular dynamics simulations.
+
+Overview
+--------
+The AMBER (Assisted Model Building with Energy Refinement) force field is widely used in
+molecular dynamics simulations. This module parses AMBER parameter files (specifically
+amino12.lib, parm10.dat, and frcmod.ff14SB) to extract:
+
+- Atom types, masses, and charges
+- Bond parameters (equilibrium lengths and force constants)
+- Angle parameters (equilibrium angles and force constants)
+- Torsion/dihedral parameters (barrier heights, phases, periodicities)
+- Van der Waals parameters (radii and well depths)
+- Electrostatic parameters (partial charges)
+
+The parsed parameters are then used to construct convolution masks and index arrays that
+enable efficient vectorized energy calculations on batches of protein conformations.
+
+Key Functions
+-------------
+get_amber_parameters : Load and parse AMBER force field parameter files
+    Returns all force field parameters needed for energy calculations.
+
+get_convolutions : Setup convolution-based energy calculation components
+    Creates masks, indices, and parameter arrays for bond, angle, and torsion energy
+    terms using a convolution-based approach. Suitable for fixed-topology proteins.
+
+get_conv_pad_res : Setup gather-based energy calculation components
+    Creates index arrays and parameter tensors for energy calculations using PyTorch
+    gather operations. Supports padded residue representations for batched calculations.
+
+read_lib_file : Parse AMBER .lib files
+    Extracts residue definitions, atom names, charges, and connectivity from AMBER
+    library files.
+
+amber_card_type_* : Parse specific AMBER parameter file sections
+    A family of functions that parse different "card types" (sections) from AMBER
+    parameter files (.dat and .frcmod files).
+
+AMBER Parameter File Format
+----------------------------
+AMBER parameter files use a fixed-format structure with different "card types" (sections):
+- Card Type 1: Title
+- Card Type 2: Atom masses and polarizabilities
+- Card Type 3: Hydrophilic atoms
+- Card Type 4: Bond parameters
+- Card Type 5: Angle parameters
+- Card Type 6: Torsion/dihedral parameters
+- Card Type 7: Improper dihedral parameters
+- Card Type 8: H-bond 10-12 potential parameters
+- Card Type 9: Equivalencing for non-bonded parameters
+- Card Type 10: Van der Waals parameters
+
+Usage Example
+-------------
+    import torch
+    from molearn.loss_functions.torch_protein_energy_utils import get_amber_parameters, get_convolutions
+
+    # Load AMBER parameters
+    amber_params = get_amber_parameters()
+
+    # Setup energy calculation components for a protein structure
+    # dataset shape: [3, N] where N is number of atoms
+    # pdb_atom_names shape: [N, 3] containing [atom_name, residue_name, residue_id]
+    energy_components = get_convolutions(
+        dataset=coords,
+        pdb_atom_names=atom_info,
+        v=5,  # Use connectivity from AMBER parameters
+        NB='matrix'  # Include non-bonded interactions
+    )
+
+    bond_masks, bond_equil, bond_force, bond_weights, \
+    angle_masks, angle_equil, angle_force, angle_weights, \
+    torsion_masks, torsion_para, torsion_weights, \
+    vdw_R, vdw_e, vdw_14R, vdw_14e, q1q2, q1q2_14 = energy_components
+
+Notes
+-----
+- This module assumes AMBER ff14SB force field parameter files are available in the
+  molearn/parameters directory
+- Angle parameters are returned in radians by default
+- CMAP corrections are not currently supported
+- Terminal residues and non-standard protonation states (HIS variants) are handled
+  through name mapping
+
+See Also
+--------
+molearn.loss_functions.torch_protein_energy : Energy calculation using these parameters
+molearn.loss_functions.openmm_thread : OpenMM-based energy calculations
+"""
+
 import numpy as np
 import torch
 from copy import deepcopy
@@ -17,6 +113,58 @@ import pkg_resources
 
 
 def read_lib_file(file_name, amber_atoms, atom_charge, connectivity):
+    """
+    Parse an AMBER library (.lib) file to extract residue definitions and atom properties.
+
+    AMBER library files contain residue templates that define the atoms within each residue,
+    their AMBER atom types, partial charges, and connectivity (bonds). This function reads
+    such a file and populates dictionaries with this information for use in force field
+    calculations.
+
+    Parameters
+    ----------
+    file_name : str
+        Name of the .lib file to read (e.g., 'amino12.lib'). The file is expected to be
+        located in the molearn/parameters directory.
+    amber_atoms : dict
+        Dictionary to populate with PDB-to-AMBER atom name mappings.
+        Structure: {residue_name: {pdb_atom_name: amber_atom_name}}
+        Modified in-place.
+    atom_charge : dict
+        Dictionary to populate with partial charges for each atom.
+        Structure: {residue_name: {amber_atom_name: charge}}
+        Modified in-place.
+    connectivity : dict
+        Dictionary to populate with atom connectivity (bonding) information.
+        Structure: {residue_name: {pdb_atom_name: [bonded_atom_names]}}
+        Modified in-place.
+
+    Raises
+    ------
+    Exception
+        If the file cannot be found or if the file format is unexpected.
+
+    Notes
+    -----
+    The function parses the AMBER .lib file format which contains several sections:
+    - An index array section ('!!index array str') listing all residue names
+    - Unit.atoms sections for each residue listing atom properties
+    - Unit.connectivity sections listing bonds between atoms
+
+    The file format uses fixed-width fields and quoted strings. This function expects
+    the standard AMBER .lib format as used in AMBER force fields (e.g., ff14SB).
+
+    Examples
+    --------
+    >>> amber_atoms = {}
+    >>> atom_charge = {}
+    >>> connectivity = {}
+    >>> read_lib_file('amino12.lib', amber_atoms, atom_charge, connectivity)
+    >>> # Access charge of CA atom in ALA residue
+    >>> charge = atom_charge['ALA']['CA']
+    >>> # Access connectivity of N atom in ALA residue
+    >>> bonds = connectivity['ALA']['N']
+    """
     try:
         f_location = pkg_resources.resource_filename('molearn', 'parameters')
         f_in = open(f'{f_location}/{file_name}')
@@ -84,6 +232,122 @@ def read_lib_file(file_name, amber_atoms, atom_charge, connectivity):
 
 
 def get_amber_parameters(order=False, radians=True):
+    """
+    Load and parse AMBER force field parameter files for protein energy calculations.
+
+    This function reads three AMBER parameter files (amino12.lib, parm10.dat, and
+    frcmod.ff14SB) and extracts all force field parameters needed for molecular mechanics
+    energy calculations. The parameters include atom properties, bonded interaction terms,
+    and non-bonded interaction parameters.
+
+    Parameters
+    ----------
+    order : bool, optional
+        If True, atom type tuples are sorted alphabetically to ensure consistent ordering.
+        Default is False. Note: This parameter is currently deprecated and should remain False.
+    radians : bool, optional
+        If True, angle equilibrium values and torsion phase values are converted from
+        degrees to radians. Default is True.
+
+    Returns
+    -------
+    amber_atoms : dict
+        Mapping from PDB atom names to AMBER atom types for each residue.
+        Structure: {residue_name: {pdb_atom_name: amber_atom_type}}
+    atom_mass : dict
+        Atomic masses for each AMBER atom type.
+        Structure: {amber_atom_type: mass_in_amu}
+    atom_polarizability : dict
+        Atomic polarizabilities for each AMBER atom type.
+        Structure: {amber_atom_type: polarizability}
+    bond_force : dict
+        Bond force constants in kcal/(mol*Angstrom^2).
+        Structure: {(atom_type1, atom_type2): force_constant}
+    bond_equil : dict
+        Bond equilibrium lengths in Angstroms.
+        Structure: {(atom_type1, atom_type2): equilibrium_length}
+    angle_force : dict
+        Angle force constants in kcal/(mol*radian^2).
+        Structure: {(atom_type1, atom_type2, atom_type3): force_constant}
+    angle_equil : dict
+        Angle equilibrium values in radians (if radians=True) or degrees (if radians=False).
+        Structure: {(atom_type1, atom_type2, atom_type3): equilibrium_angle}
+    torsion_factor : dict
+        Torsion divider factors (typically 1, 2, 3, 4, or 6 for symmetry).
+        Structure: {(at1, at2, at3, at4): [factor1, factor2, ...]}
+    torsion_barrier : dict
+        Torsion barrier heights in kcal/mol.
+        Structure: {(at1, at2, at3, at4): [barrier1, barrier2, ...]}
+    torsion_phase : dict
+        Torsion phase angles in radians (if radians=True) or degrees (if radians=False).
+        Structure: {(at1, at2, at3, at4): [phase1, phase2, ...]}
+    torsion_period : dict
+        Torsion periodicities (multiplicity).
+        Structure: {(at1, at2, at3, at4): [period1, period2, ...]}
+        Note: Negative values indicate this is not the last term for this torsion.
+    improper_factor : dict
+        Improper dihedral divider factors (usually empty in modern AMBER force fields).
+        Structure: {(at1, at2, at3, at4): factor}
+    improper_barrier : dict
+        Improper dihedral barrier heights in kcal/mol.
+        Structure: {(at1, at2, at3, at4): barrier}
+    improper_phase : dict
+        Improper dihedral phase angles in radians (if radians=True) or degrees.
+        Structure: {(at1, at2, at3, at4): phase}
+    improper_period : dict
+        Improper dihedral periodicities.
+        Structure: {(at1, at2, at3, at4): period}
+    other_parameters : dict
+        Additional parameters including:
+        - 'vdw_potential_well_depth': {atom_type: [radius, well_depth]}
+        - 'H_bond_10_12_parameters': {(atom_type1, atom_type2): [A, B]}
+        - 'equivalences': {atom_type: [equivalent_types]}
+        - 'charge': {residue: {atom_name: partial_charge}}
+        - 'connectivity': {residue: {atom_name: [bonded_atoms]}}
+
+    Notes
+    -----
+    The function reads parameters from three files in sequence:
+    1. amino12.lib - Residue definitions, atom names, charges, and connectivity
+    2. parm10.dat - Base AMBER parameter set
+    3. frcmod.ff14SB - Modified parameters for ff14SB force field
+
+    Later files override parameters from earlier files, allowing force field modifications
+    to be applied on top of base parameters.
+
+    The AMBER potential energy function includes:
+    - Bonds: E = k_b * (r - r_eq)^2
+    - Angles: E = k_a * (theta - theta_eq)^2
+    - Torsions: E = sum_i (V_i / factor_i) * (1 + cos(n_i * phi - phase_i))
+    - Van der Waals: E = epsilon * ((R/r)^12 - 2*(R/r)^6)
+    - Electrostatics: E = 332.05 * q1 * q2 / (epsilon * r)
+
+    Torsion parameters can have multiple terms (Fourier series) for the same atom quartet.
+    When torsion_period has a negative value, it indicates more terms follow for that torsion.
+
+    Raises
+    ------
+    Exception
+        If required parameter files cannot be found in the molearn/parameters directory.
+
+    Examples
+    --------
+    >>> params = get_amber_parameters(radians=True)
+    >>> amber_atoms, atom_mass, atom_polarizability, bond_force, bond_equil, \
+    ...     angle_force, angle_equil, torsion_factor, torsion_barrier, \
+    ...     torsion_phase, torsion_period, improper_factor, improper_barrier, \
+    ...     improper_phase, improper_period, other_parameters = params
+    >>> # Get bond parameters for C-N bond
+    >>> k_bond = bond_force[('C', 'N')]
+    >>> r_eq = bond_equil[('C', 'N')]
+    >>> # Get partial charge of CA atom in ALA residue
+    >>> charge = other_parameters['charge']['ALA']['CA']
+
+    See Also
+    --------
+    read_lib_file : Parse AMBER .lib files
+    amber_card_type_* : Functions that parse individual sections of parameter files
+    """
 
     file_names =('amino12.lib',
                  'parm10.dat',
@@ -190,6 +454,42 @@ def get_amber_parameters(order=False, radians=True):
 
 
 def amber_card_type_2(f_in, atom_mass, atom_polarizability):
+    """
+    Parse AMBER Card Type 2: Atom masses and polarizabilities.
+
+    This function reads atom type definitions with their associated masses and
+    polarizabilities from an AMBER parameter file. This section appears after
+    the title line and defines properties for all atom types used in the force field.
+
+    Parameters
+    ----------
+    f_in : file object
+        Open file handle positioned at the start of the atom mass section.
+        The file will be read until a blank line is encountered.
+    atom_mass : dict
+        Dictionary to populate with atomic masses.
+        Structure: {atom_type: mass_in_amu}
+        Modified in-place.
+    atom_polarizability : dict
+        Dictionary to populate with atomic polarizabilities.
+        Structure: {atom_type: polarizability}
+        Modified in-place.
+
+    Notes
+    -----
+    Expected file format:
+    - Column 1-2: Atom type symbol (e.g., 'C', 'N', 'CA')
+    - Column 3-24: Mass (F10.2) and optionally polarizability (F10.2)
+    - Blank line terminates the section
+
+    Some atom types may not have polarizability values listed, in which case
+    the last polarizability value read is reused.
+
+    Raises
+    ------
+    Exception
+        If the line format doesn't match the expected 2A, X, F10.2, F10.2 pattern.
+    """
 
     # section 2 input for atom symbols and masses
     for line in f_in:
@@ -210,11 +510,67 @@ def amber_card_type_2(f_in, atom_mass, atom_polarizability):
 
 
 def amber_card_type_3(f_in):
+    """
+    Parse AMBER Card Type 3: Hydrophilic atom types.
+
+    This section lists atom types that are considered hydrophilic. In modern AMBER
+    parameter files, this section is typically empty or minimal and is read but
+    not actively used in energy calculations.
+
+    Parameters
+    ----------
+    f_in : file object
+        Open file handle positioned at the hydrophilic atoms section.
+        Reads a single line and advances the file position.
+
+    Notes
+    -----
+    This function simply reads past the hydrophilic atoms section without storing
+    the information, as it's not used in current force field calculations.
+    """
     # section 3  input for atom symbols that are hydrophilic
     line = f_in.readline()
 
 
 def amber_card_type_4(f_in, bond_force, bond_equil, order=False):
+    """
+    Parse AMBER Card Type 4: Bond length parameters.
+
+    Reads harmonic bond parameters (force constants and equilibrium lengths) for
+    all atom type pairs that can form bonds in the force field.
+
+    Parameters
+    ----------
+    f_in : file object
+        Open file handle positioned at the bond parameters section.
+        Reads until a blank line is encountered.
+    bond_force : dict
+        Dictionary to populate with bond force constants in kcal/(mol*Angstrom^2).
+        Structure: {(atom_type1, atom_type2): force_constant}
+        Modified in-place.
+    bond_equil : dict
+        Dictionary to populate with bond equilibrium lengths in Angstroms.
+        Structure: {(atom_type1, atom_type2): equilibrium_length}
+        Modified in-place.
+    order : bool, optional
+        If True, atom type pairs are sorted alphabetically. Default is False.
+
+    Notes
+    -----
+    Expected file format per line:
+    - Column 1-2: First atom type
+    - Column 4-5: Second atom type
+    - Column 6-25: Force constant (F10.2) and equilibrium length (F10.2)
+    - Blank line terminates the section
+
+    Bond energy is calculated as: E = k * (r - r_eq)^2
+    where k is the force constant and r_eq is the equilibrium length.
+
+    Raises
+    ------
+    Exception
+        If the line format doesn't contain exactly 2 float values.
+    """
     # section 4  bond length paramters
     for line in f_in:
         if line == '\n' or line.strip() == '':
@@ -235,6 +591,47 @@ def amber_card_type_4(f_in, bond_force, bond_equil, order=False):
 
 
 def amber_card_type_5(f_in, angle_force, angle_equil, order=False):
+    """
+    Parse AMBER Card Type 5: Angle parameters.
+
+    Reads harmonic angle parameters (force constants and equilibrium angles) for
+    all atom type triplets that can form angles in the force field.
+
+    Parameters
+    ----------
+    f_in : file object
+        Open file handle positioned at the angle parameters section.
+        Reads until a blank line is encountered.
+    angle_force : dict
+        Dictionary to populate with angle force constants in kcal/(mol*radian^2).
+        Structure: {(atom_type1, atom_type2, atom_type3): force_constant}
+        Modified in-place.
+    angle_equil : dict
+        Dictionary to populate with angle equilibrium values in degrees.
+        Structure: {(atom_type1, atom_type2, atom_type3): equilibrium_angle}
+        Modified in-place. Note: get_amber_parameters() converts to radians if requested.
+    order : bool, optional
+        If True, the 1-3 atom types are sorted alphabetically. Default is False.
+
+    Notes
+    -----
+    Expected file format per line:
+    - Column 1-2: First atom type
+    - Column 4-5: Central atom type
+    - Column 7-8: Third atom type
+    - Column 9-28: Force constant (F10.2) and equilibrium angle in degrees (F10.2)
+    - Blank line terminates the section
+
+    Angle energy is calculated as: E = k * (theta - theta_eq)^2
+    where k is the force constant and theta_eq is the equilibrium angle.
+
+    The central atom (atom2) is the vertex of the angle.
+
+    Raises
+    ------
+    Exception
+        If the line format doesn't contain exactly 2 float values.
+    """
     # section 5
     for line in f_in:
         if line=='\n' or line.strip()=='':
@@ -258,6 +655,63 @@ def amber_card_type_5(f_in, angle_force, angle_equil, order=False):
 
 def amber_card_type_6(f_in, torsion_factor, torsion_barrier, torsion_phase,
                       torsion_period, order=False):
+    """
+    Parse AMBER Card Type 6: Torsion (proper dihedral) parameters.
+
+    Reads torsion parameters for proper dihedrals. Multiple torsion terms can be
+    defined for the same atom quartet to create a Fourier series representation
+    of the torsional potential.
+
+    Parameters
+    ----------
+    f_in : file object
+        Open file handle positioned at the torsion parameters section.
+        Reads until a blank line is encountered.
+    torsion_factor : dict
+        Dictionary to populate with torsion divider factors (for symmetry).
+        Structure: {(at1, at2, at3, at4): [factor1, factor2, ...]}
+        Modified in-place.
+    torsion_barrier : dict
+        Dictionary to populate with torsion barrier heights in kcal/mol.
+        Structure: {(at1, at2, at3, at4): [barrier1, barrier2, ...]}
+        Modified in-place.
+    torsion_phase : dict
+        Dictionary to populate with torsion phase angles in degrees.
+        Structure: {(at1, at2, at3, at4): [phase1, phase2, ...]}
+        Modified in-place. Note: get_amber_parameters() converts to radians if requested.
+    torsion_period : dict
+        Dictionary to populate with torsion periodicities (multiplicities).
+        Structure: {(at1, at2, at3, at4): [period1, period2, ...]}
+        Modified in-place. Negative values indicate more terms follow.
+    order : bool, optional
+        If True, the 2-3 atom pairs are sorted. Default is False.
+
+    Notes
+    -----
+    Expected file format per line:
+    - Column 1-2: First atom type
+    - Column 4-5: Second atom type
+    - Column 7-8: Third atom type
+    - Column 10-11: Fourth atom type
+    - Column 12-55: Divider (I4), barrier (F15.2), phase (F15.2), periodicity (F15.2)
+    - Blank line terminates the section
+
+    Torsion energy is calculated as:
+    E = sum_i (V_i / factor_i) * (1 + cos(n_i * phi - phase_i))
+    where V is the barrier, n is the periodicity, and phi is the dihedral angle.
+
+    Multiple terms for the same torsion are indicated by a negative periodicity
+    on all but the last term. When a negative periodicity is encountered, subsequent
+    lines with the same atom quartet are added to the list of terms.
+
+    Wildcard atom types ('X') can be used for the first and fourth atoms to define
+    generic torsions based only on the central bond (atoms 2-3).
+
+    Raises
+    ------
+    Exception
+        If the line format doesn't contain exactly 4 values.
+    """
     # section 6 torsion / proper dihedral
     for line in f_in:
         if line == '\n' or line.strip() == '':
@@ -295,6 +749,59 @@ def amber_card_type_6(f_in, torsion_factor, torsion_barrier, torsion_phase,
 
 def amber_card_type_7(f_in, improper_factor, improper_barrier,
                       improper_phase, improper_period, order=False):
+    """
+    Parse AMBER Card Type 7: Improper dihedral parameters.
+
+    Reads improper dihedral parameters used to maintain planarity or chirality
+    of certain molecular groups (e.g., aromatic rings, peptide bonds, chiral centers).
+
+    Parameters
+    ----------
+    f_in : file object
+        Open file handle positioned at the improper dihedral parameters section.
+        Reads until a blank line is encountered.
+    improper_factor : dict
+        Dictionary to populate with improper divider factors.
+        Structure: {(at1, at2, at3, at4): factor}
+        Modified in-place. Note: Usually not used in modern AMBER files.
+    improper_barrier : dict
+        Dictionary to populate with improper barrier heights in kcal/mol.
+        Structure: {(at1, at2, at3, at4): barrier}
+        Modified in-place.
+    improper_phase : dict
+        Dictionary to populate with improper phase angles in degrees.
+        Structure: {(at1, at2, at3, at4): phase}
+        Modified in-place. Note: get_amber_parameters() converts to radians if requested.
+    improper_period : dict
+        Dictionary to populate with improper periodicities.
+        Structure: {(at1, at2, at3, at4): period}
+        Modified in-place.
+    order : bool, optional
+        If True, the 2-3 atom pairs are sorted. Default is False.
+
+    Notes
+    -----
+    Expected file format per line:
+    - Column 1-2: First atom type
+    - Column 4-5: Second atom type (central atom)
+    - Column 7-8: Third atom type
+    - Column 10-11: Fourth atom type
+    - Column 12-55: Barrier (F15.2), phase (F15.2), periodicity (F15.2)
+      or optionally: Divider (I4), barrier (F15.2), phase (F15.2), periodicity (F15.2)
+    - Blank line terminates the section
+
+    Improper energy is calculated as:
+    E = V * (1 + cos(n * phi - phase))
+    where V is the barrier, n is the periodicity, and phi is the improper dihedral angle.
+
+    Note: Unlike proper torsions, impropers typically don't divide by a factor
+    in modern AMBER force fields.
+
+    Raises
+    ------
+    Exception
+        If the line format contains 4 values (which is documented but not used in practice).
+    """
     # section 7 improper dihedrals 
     for line in f_in:
         if line=='\n' or line.strip()=='':
@@ -324,6 +831,37 @@ def amber_card_type_7(f_in, improper_factor, improper_barrier,
 
 
 def amber_card_type_8(f_in, other_parameters, order=False):
+    """
+    Parse AMBER Card Type 8: H-bond 10-12 potential parameters.
+
+    Reads parameters for the 10-12 hydrogen bond potential. This is a legacy
+    feature rarely used in modern AMBER force fields, which typically handle
+    hydrogen bonds through electrostatic and van der Waals interactions.
+
+    Parameters
+    ----------
+    f_in : file object
+        Open file handle positioned at the H-bond parameters section.
+        Reads until a blank line is encountered.
+    other_parameters : dict
+        Dictionary containing various parameter types. This function populates
+        other_parameters['H_bond_10_12_parameters'] with the H-bond parameters.
+        Structure: {(atom_type1, atom_type2): [A, B, ...]}
+        Modified in-place.
+    order : bool, optional
+        If True, atom type pairs are sorted alphabetically. Default is False.
+
+    Notes
+    -----
+    Expected file format per line:
+    - Column 3-4: First atom type
+    - Column 7-8: Second atom type
+    - Column 9+: Parameter values
+    - Blank line terminates the section
+
+    The 10-12 potential has the form: E = A/r^12 - B/r^10
+    However, this is largely obsolete in modern AMBER force fields.
+    """
     # section 8  H-bond 10-12 potential parameters
     for line in f_in:
         if line=='\n' or line.strip()=='':
@@ -339,6 +877,35 @@ def amber_card_type_8(f_in, other_parameters, order=False):
 
 
 def amber_card_type_9(f_in, other_parameters):
+    """
+    Parse AMBER Card Type 9: Atom type equivalencing for non-bonded parameters.
+
+    Reads equivalencing information that maps similar atom types to the same
+    van der Waals parameters. This reduces the number of unique vdW parameter
+    sets needed in the force field.
+
+    Parameters
+    ----------
+    f_in : file object
+        Open file handle positioned at the equivalencing section.
+        Reads until a blank line is encountered.
+    other_parameters : dict
+        Dictionary containing various parameter types. This function populates
+        other_parameters['equivalences'] with the equivalencing information.
+        Structure: {atom_type: [equivalent_atom_types]}
+        Modified in-place.
+
+    Notes
+    -----
+    Expected file format per line:
+    - First element: Representative atom type
+    - Remaining elements: Atom types equivalent to the first
+    - Blank line terminates the section
+
+    For example, if CT is equivalent to C, then the vdW parameters for C
+    will be used for CT atoms. This is particularly useful for reducing
+    the parameter space while maintaining chemical accuracy.
+    """
     # section 9 equivalencing atom symbols for non-bonded 6-12 potential parameters
     for line in f_in:
         if line=='\n' or line.strip()=='':
@@ -348,6 +915,42 @@ def amber_card_type_9(f_in, other_parameters):
 
 
 def amber_card_type_10B(f_in, other_parameters):
+    """
+    Parse AMBER Card Type 10: Van der Waals 6-12 (Lennard-Jones) potential parameters.
+
+    Reads van der Waals parameters (radius and well depth) for each atom type.
+    These parameters define the non-bonded repulsion and dispersion interactions.
+
+    Parameters
+    ----------
+    f_in : file object
+        Open file handle positioned at the vdW parameters section.
+        Reads until a blank line is encountered.
+    other_parameters : dict
+        Dictionary containing various parameter types. This function populates
+        other_parameters['vdw_potential_well_depth'] with the vdW parameters.
+        Structure: {atom_type: [radius, well_depth]}
+        Modified in-place.
+
+    Notes
+    -----
+    Expected file format per line:
+    - First element: Atom type
+    - Second element: Van der Waals radius (R) in Angstroms
+    - Third element: Well depth (epsilon) in kcal/mol
+    - Blank line terminates the section
+
+    The Lennard-Jones 6-12 potential is:
+    E = epsilon * ((R/r)^12 - 2*(R/r)^6)
+
+    For atom pairs, combining rules are used:
+    - R_ij = (R_i + R_j) / 2  (arithmetic mean)
+    - epsilon_ij = sqrt(epsilon_i * epsilon_j)  (geometric mean)
+
+    Note: AMBER uses the minimum of the potential (R) and well depth (epsilon)
+    representation, which differs from the sigma/epsilon representation used
+    in some other force fields.
+    """
     # section 10 6-12  potential parameters
     for line in f_in:
         if line== '\n' or line.strip()=='':
@@ -371,46 +974,173 @@ def get_convolutions(dataset, pdb_atom_names,
                               alt_vdw=[],
                               permitivity=1.0
                              ):
-    '''
-    ##INPUTS##
+    """
+    Setup convolution-based energy calculation components from protein structure.
 
-    dataset:         one frame of a trajectory of shape [3, N]
+    This function analyzes a protein structure and creates convolution masks, parameter
+    arrays, and index arrays needed for efficient vectorized energy calculations using
+    PyTorch convolutions. It determines molecular topology (bonds, angles, torsions),
+    assigns force field parameters, and organizes them for batched computation.
 
-    pdb_atom_names:  should be an array of shape [N,2]
-                     pdb_atom_names[:,0] is the pdb_atom_names and
-                     pdb_atom_names[:,1] is the residue names
+    The convolution approach is optimized for fixed-topology proteins where the bonding
+    pattern doesn't change, allowing energy calculations on multiple conformations
+    simultaneously with minimal memory overhead.
 
-    atom_label:      (default, 'set') deprecated and broken for anything other than 'set'
+    Parameters
+    ----------
+    dataset : numpy.ndarray or torch.Tensor
+        Atomic coordinates for one frame, shape [3, N] where N is the number of atoms.
+        The first dimension contains x, y, z coordinates.
+    pdb_atom_names : numpy.ndarray
+        Atom and residue information, shape [N, 3].
+        - Column 0: PDB atom names (e.g., 'CA', 'N', 'C')
+        - Column 1: Residue names (e.g., 'ALA', 'GLY')
+        - Column 2: Residue IDs (integers or strings)
+    atom_label : str, optional
+        Deprecated parameter, must be 'set'. Default is 'set'.
+    perform_checks : bool, optional
+        Deprecated parameter, no longer functional.
+    v : int, optional
+        Bond determination method version. Options:
+        - v=1: Distance-based with automatic threshold (legacy, not recommended)
+        - v=2: Fixed distance threshold of 1.89 Angstroms
+        - v=3: Distance threshold based on vdW radii (experimental)
+        - v=4: Connectivity from AMBER parameters (deprecated)
+        - v=5: Connectivity from AMBER parameters (recommended, default)
+        Default is 5.
+    order : bool, optional
+        If True, atom type tuples are sorted for consistent ordering.
+        Default is False. Should remain False for best compatibility.
+    return_type : str, optional
+        Deprecated parameter, no longer used.
+    absolute_torsion_period : bool, optional
+        If True, torsion periodicities are made absolute (negative signs removed).
+        Default is True.
+    NB : str, optional
+        Non-bonded interaction mode. Options:
+        - 'matrix': Include van der Waals and electrostatic interactions
+        Default is 'matrix'.
+    fix_terminal : bool, optional
+        If True, renames terminal 'OXT' atoms to 'O' for AMBER compatibility.
+        Default is True.
+    fix_charmm_residues : bool, optional
+        If True, converts CHARMM histidine names to AMBER equivalents
+        (HSD->HID, HSE->HIE, HIS->HIE/HID/HIP based on protonation).
+        Default is True.
+    fix_slice_method : bool, optional
+        If True, ensures minimum convolution sizes for slicing operations.
+        Default is False.
+    fix_h : bool, optional
+        If True, applies extensive hydrogen atom name corrections for
+        compatibility with AMBER naming conventions.
+        Default is False.
+    alt_vdw : list, optional
+        Alternative van der Waals radii to use instead of AMBER defaults.
+        Only used when v=3. Default is empty list.
+    permitivity : float, optional
+        Dielectric constant (relative permittivity) for electrostatic calculations.
+        Default is 1.0 (vacuum).
 
-    perform_checks:  No longer works so has been removed
+    Returns
+    -------
+    bond_masks : numpy.ndarray
+        Boolean masks indicating which bonds use which convolution pattern.
+        Shape: [n_bond_convolutions, N_padded] where N_padded = N - (conv_size - 1) + 2*(conv_size - 2)
+    b_equil : numpy.ndarray
+        Bond equilibrium lengths in Angstroms.
+        Shape: [n_bond_convolutions, N_padded]
+    b_force : numpy.ndarray
+        Bond force constants in kcal/(mol*Angstrom^2).
+        Shape: [n_bond_convolutions, N_padded]
+    bond_weights : list of lists
+        Convolution weights for bond vector calculation.
+        Length: n_bond_convolutions, each element is a list of length conv_size
+    angle_masks : numpy.ndarray
+        Boolean masks for angle convolutions.
+        Shape: [n_angle_convolutions, N_padded]
+    a_equil : numpy.ndarray
+        Angle equilibrium values in radians.
+        Shape: [n_angle_convolutions, N_padded]
+    a_force : numpy.ndarray
+        Angle force constants in kcal/(mol*radian^2).
+        Shape: [n_angle_convolutions, N_padded]
+    angle_weights : list of lists
+        Convolution weights for angle vector calculations.
+        Length: n_angle_convolutions, each element has shape [2, conv_size]
+    torsion_masks : numpy.ndarray
+        Boolean masks for torsion convolutions.
+        Shape: [n_torsion_convolutions, N_padded]
+    t_para : numpy.ndarray
+        Torsion parameters (factor, barrier, phase, period).
+        Shape: [n_torsion_convolutions, N_padded, 4, max_terms]
+        where max_terms is the maximum number of Fourier terms for any torsion
+    torsion_weights : list of lists
+        Convolution weights for torsion vector calculations.
+        Length: n_torsion_convolutions, each element has shape [3, conv_size]
+    vdw_R : torch.Tensor (only if NB='matrix')
+        Van der Waals radii for all atom pairs (upper triangular).
+        Shape: [N, N]
+    vdw_e : torch.Tensor (only if NB='matrix')
+        Van der Waals well depths for all atom pairs (upper triangular).
+        Shape: [N, N]
+    vdw_14R : torch.Tensor (only if NB='matrix')
+        Van der Waals radii for 1-4 interactions (scaled).
+        Shape: [n_1-4_pairs]
+    vdw_14e : torch.Tensor (only if NB='matrix')
+        Van der Waals well depths for 1-4 interactions (scaled).
+        Shape: [n_1-4_pairs]
+    q1q2 : torch.Tensor (only if NB='matrix')
+        Products of partial charges for all atom pairs (upper triangular).
+        Includes 332.05 conversion factor for kcal/mol units.
+        Shape: [N, N]
+    q1q2_14 : torch.Tensor (only if NB='matrix')
+        Products of partial charges for 1-4 interactions (scaled by 1/1.2).
+        Shape: [n_1-4_pairs]
 
-    v:               (default, 5) atom_selection version, bonds are determined by interatomic
-                     distance, with v=2. v=1 shouldn't be used except in specific cirumstances. v=5 is using connectivity from amber parameters.
+    Notes
+    -----
+    The convolution approach organizes bonded terms by their span (distance between
+    min and max atom indices). This allows efficient parallel computation using
+    1D convolutions on coordinate arrays.
 
-    order:           (bool, default false) are atoms ordered, I think I've fixed this so that
-                     it shouldn't matter either way but keep as False.
+    For non-bonded interactions (when NB='matrix'):
+    - 1-2 (bonded) interactions are excluded (set to 0)
+    - 1-3 (angle) interactions are excluded (set to 0)
+    - 1-4 (torsion) interactions are scaled: vdW by 1/2, electrostatics by 1/1.2
+    - All other pairs use full non-bonded interactions
 
-    return_type:     (option now removed)
+    The function automatically handles:
+    - Terminal residue corrections (OXT -> O)
+    - CHARMM to AMBER residue name conversions
+    - Hydrogen atom naming variations
+    - Multiple torsion terms (Fourier series)
+    - Wildcard torsion parameters (X-A-B-X)
 
+    Raises
+    ------
+    AssertionError
+        If atoms are not found in AMBER connectivity data (when v=5).
+    Exception
+        If bond distance selection fails (when v=1).
+        If required force field parameters are missing.
 
-    ##OUTPUTS##
-    convolution output shape N* will be N-(conv length -1)+padding
+    Examples
+    --------
+    >>> import torch
+    >>> from molearn.loss_functions.torch_protein_energy_utils import get_convolutions
+    >>> # coords shape: [3, N], atom_info shape: [N, 3]
+    >>> results = get_convolutions(coords, atom_info, v=5, NB='matrix')
+    >>> bond_masks, b_equil, b_force, bond_weights, \
+    ...     angle_masks, a_equil, a_force, angle_weights, \
+    ...     torsion_masks, t_para, torsion_weights, \
+    ...     vdw_R, vdw_e, vdw_14R, vdw_14e, q1q2, q1q2_14 = results
 
-    bond_masks, b_equil, b_force: shape [number of convolutions, N*]
-
-    bond_weights: shape[number of convolutions, conv_size]
-
-    angle_masks, a_equil, a_force:  shape [number of convolutions,  conv_size]
-
-    angle_weights: shape[number of convolutions, 2, conv_size]
-
-    torsion_masks: shape[number of convolution, 3, conv_size]
-
-    t_para:        shape[num of convs, N*, 4, max number torsion parameters ]
-
-    tornsion_weigths: shape [number of convolutions, 3, conv_size]
-
-    '''
+    See Also
+    --------
+    get_conv_pad_res : Alternative setup using gather operations and padded residues
+    get_amber_parameters : Load AMBER force field parameters
+    molearn.loss_functions.torch_protein_energy : Energy calculation using these components
+    """
 
     # get amber parameters
     (amber_atoms, atom_mass, atom_polarizability, bond_force, bond_equil,
@@ -853,16 +1583,146 @@ def get_conv_pad_res(dataset, pdb_atom_names,
                               fix_charmm_residues=True,
                               correct_1_4=True,
                               permitivity=1.0):
-    '''
-    ##INPUTS##
+    """
+    Setup gather-based energy calculation components for padded residue representations.
 
-    dataset:         one frame of a trajectory of shape [3, N]
+    This function creates index arrays and parameter tensors for energy calculations using
+    PyTorch gather operations. Unlike get_convolutions, this approach uses a padded residue
+    representation where each residue is allocated a fixed number of atom slots, enabling
+    efficient batched processing of multiple protein structures with the same residue
+    sequence but potentially different conformations.
 
-    pdb_atom_names:  should be an array of shape [N,2]
-                     pdb_atom_names[:,0] is the pdb_atom_names and
-                     pdb_atom_names[:,1] is the residue names
+    The gather-based approach is particularly useful for:
+    - Batched energy calculations on multiple conformations
+    - Protein structures with consistent residue composition
+    - Differentiable molecular dynamics simulations
+    - Training neural network models with physics-based losses
 
-    '''
+    Parameters
+    ----------
+    dataset : numpy.ndarray or torch.Tensor
+        Atomic coordinates in padded residue format.
+        Shape: [R, M, 3] where R is number of residues, M is max atoms per residue,
+        and 3 represents x, y, z coordinates.
+        Padding positions should contain None or placeholder values.
+    pdb_atom_names : numpy.ndarray
+        Atom and residue information in padded format.
+        Shape: [R, M, 3] matching dataset shape.
+        - Dimension 2, Column 0: PDB atom names (or None for padding)
+        - Dimension 2, Column 1: Residue names
+        - Dimension 2, Column 2: Residue IDs
+    absolute_torsion_period : bool, optional
+        If True, torsion periodicities are made absolute (negative signs removed).
+        Default is True.
+    NB : str, optional
+        Non-bonded interaction mode. Options:
+        - 'matrix': Include van der Waals and electrostatic interactions
+        Default is 'matrix'.
+    fix_terminal : bool, optional
+        If True, renames terminal 'OXT' atoms to 'O' for AMBER compatibility.
+        Default is True.
+    fix_charmm_residues : bool, optional
+        If True, converts CHARMM histidine names to AMBER equivalents
+        (HSD->HID, HSE->HIE).
+        Default is True.
+    correct_1_4 : bool, optional
+        If True, applies standard AMBER 1-4 scaling (vdW/2, elec/1.2).
+        If False, 1-4 interactions are excluded entirely.
+        Default is True.
+    permitivity : float, optional
+        Dielectric constant (relative permittivity) for electrostatic calculations.
+        Default is 1.0 (vacuum).
+
+    Returns
+    -------
+    bond_idxs : torch.Tensor
+        Atom indices for all bonds, shape [n_bonds, 2].
+        Each row contains [atom_i, atom_j] indices into flattened atom array.
+    bond_para : torch.Tensor
+        Bond parameters, shape [n_bonds, 2].
+        Each row contains [equilibrium_length, force_constant].
+    angle_idxs : torch.Tensor
+        Atom indices for all angles, shape [n_angles, 3].
+        Each row contains [atom_i, atom_j, atom_k] indices.
+    angle_para : torch.Tensor
+        Angle parameters, shape [n_angles, 2].
+        Each row contains [equilibrium_angle_radians, force_constant].
+    angle_mask : torch.Tensor
+        Sign masks for angle vector calculations, shape [2, n_angles].
+        Used to determine vector directions from bond indices.
+    ij_jk : torch.Tensor
+        Bond indices forming each angle, shape [2, n_angles].
+        Maps angles to their constituent bonds.
+    torsion_idxs : torch.Tensor
+        Atom indices for all torsions, shape [n_torsions, 4].
+        Each row contains [atom_i, atom_j, atom_k, atom_l] indices.
+    torsion_para : torch.Tensor
+        Torsion parameters, shape [n_torsions, 4, max_terms].
+        Dimension 1 contains [factor, barrier, phase, period] for each term.
+        Multiple Fourier terms supported.
+    torsion_mask : torch.Tensor
+        Sign masks for torsion vector calculations, shape [3, n_torsions].
+        Used to determine vector directions from bond indices.
+    ij_jk_kl : torch.Tensor
+        Bond indices forming each torsion, shape [3, n_torsions].
+        Maps torsions to their constituent bonds.
+    vdw_R : torch.Tensor (only if NB='matrix')
+        Van der Waals radii for all atom pairs (upper triangular).
+        Shape: [N, N] where N = R*M (flattened atoms).
+        1-2, 1-3 interactions set to 0; 1-4 optionally scaled.
+    vdw_e : torch.Tensor (only if NB='matrix')
+        Van der Waals well depths for all atom pairs (upper triangular).
+        Shape: [N, N]. 1-2, 1-3 set to 0; 1-4 optionally scaled by 1/2.
+    q1q2 : torch.Tensor (only if NB='matrix')
+        Products of partial charges for all atom pairs (upper triangular).
+        Shape: [N, N]. 1-2, 1-3 set to 0; 1-4 optionally scaled by 1/1.2.
+        Includes conversion factors for kcal/mol units.
+
+    Notes
+    -----
+    This function uses a different data organization than get_convolutions:
+    - Atoms are organized by residue in padded arrays
+    - Index arrays directly reference atom positions
+    - PyTorch gather operations are used instead of convolutions
+    - Better suited for variable residue sizes and batched processing
+
+    Topology determination is based on AMBER connectivity parameters, ensuring
+    chemically correct bonding patterns for all standard amino acids.
+
+    For non-bonded interactions (when NB='matrix'):
+    - Atom pairs separated by 1 bond (1-2) are excluded
+    - Atom pairs separated by 2 bonds (1-3) are excluded
+    - Atom pairs separated by 3 bonds (1-4) are scaled or excluded based on correct_1_4
+    - All other pairs use full non-bonded interactions
+
+    The function handles padded positions (where atom is None) by setting their
+    vdW and charge parameters to 0 or NaN, which are then cleaned up.
+
+    Raises
+    ------
+    Exception
+        If dataset shape doesn't match expected [R, M, 3] format.
+        If pdb_atom_names shape doesn't match dataset shape.
+        If required force field parameters are missing for any atom type.
+
+    Examples
+    --------
+    >>> import torch
+    >>> import numpy as np
+    >>> # Padded residue representation: 10 residues, max 20 atoms each
+    >>> coords = np.zeros((10, 20, 3))  # Fill with actual coordinates
+    >>> atom_info = np.zeros((10, 20, 3), dtype=object)  # Fill with atom/residue names
+    >>> results = get_conv_pad_res(coords, atom_info, NB='matrix', correct_1_4=True)
+    >>> bond_idxs, bond_para, angle_idxs, angle_para, angle_mask, ij_jk, \
+    ...     torsion_idxs, torsion_para, torsion_mask, ij_jk_kl, \
+    ...     vdw_R, vdw_e, q1q2 = results
+
+    See Also
+    --------
+    get_convolutions : Alternative setup using convolution-based approach
+    get_amber_parameters : Load AMBER force field parameters
+    molearn.loss_functions.torch_protein_energy : Energy calculation using these components
+    """
 
     if len(dataset.shape) != 3:
         raise Exception(f'967 dataset frame here should be of shape [R, M, 3] not {str(dataset.shape)}')

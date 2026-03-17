@@ -14,6 +14,7 @@ trainers holds classes for training networks
 
 from .trainer import *
 from .torch_physics_trainer import *
+from .writhe_trainer import *
 
 
 

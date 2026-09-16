@@ -1,0 +1,1309 @@
+<title>Chain Tug</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<style>
+  :root{
+    --bg:#0b0f0e;
+    --panel:#111615;
+    --panel-2:#171d1c;
+    --field:#0e1312;
+    --line:#26302d;
+    --line-soft:#1c2422;
+    --text:#e7ede9;
+    --text-dim:#93a39c;
+    --text-faint:#5c6a65;
+    --accent:#2bb3a0;
+    --accent-strong:#5fe0c9;
+    --accent-ink:#04211d;
+    --alert:#e0793f;
+    --alert-strong:#ffb27c;
+    --alert-ink:#2a1608;
+    --viewport-bg:#070a09;
+  }
+  *{box-sizing:border-box;}
+  body{
+    background:var(--bg);
+    color:var(--text);
+    font-family:"IBM Plex Sans",-apple-system,"Segoe UI",Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  ::selection{background:var(--accent);color:var(--accent-ink);}
+  .mono{font-family:"IBM Plex Mono","SFMono-Regular",Consolas,monospace;font-variant-numeric:tabular-nums;}
+
+  .app{
+    display:flex;
+    flex-direction:row;
+    height:100vh;
+    height:100dvh;
+    min-height:560px;
+    overflow:hidden;
+  }
+  .stage{
+    position:relative;
+    flex:1 1 auto;
+    min-width:0;
+    background:var(--viewport-bg);
+  }
+  #canvas-host{position:absolute;inset:0;}
+  #canvas-host canvas{display:block;width:100%;height:100%;touch-action:none;}
+
+  .hud{
+    position:absolute;
+    left:16px;
+    top:calc(16px + env(safe-area-inset-top,0px));
+    right:16px;
+    display:flex;
+    justify-content:space-between;
+    align-items:flex-start;
+    gap:12px;
+    pointer-events:none;
+    font-size:12px;
+    color:var(--text-dim);
+  }
+  .hud .badge{
+    pointer-events:none;
+    background:rgba(17,22,21,.72);
+    border:1px solid var(--line);
+    border-radius:8px;
+    padding:6px 10px;
+    line-height:1.4;
+    backdrop-filter:blur(6px);
+  }
+  .hud .badge b{color:var(--text);font-weight:600;}
+
+  .status-line{
+    position:absolute;
+    left:16px;
+    bottom:calc(16px + env(safe-area-inset-bottom,0px));
+    right:16px;
+    display:flex;
+    justify-content:space-between;
+    gap:12px;
+    pointer-events:none;
+  }
+  .status-line .badge{
+    pointer-events:none;
+    background:rgba(17,22,21,.72);
+    border:1px solid var(--line);
+    border-radius:8px;
+    padding:6px 10px;
+    font-size:12px;
+    color:var(--text-dim);
+    backdrop-filter:blur(6px);
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  .status-line .badge b{color:var(--accent-strong);font-weight:600;}
+
+  .sidebar{
+    width:340px;
+    flex:0 0 auto;
+    background:var(--panel);
+    border-left:1px solid var(--line);
+    overflow-y:auto;
+    padding:18px 16px calc(24px + env(safe-area-inset-bottom,0px));
+    display:flex;
+    flex-direction:column;
+    gap:18px;
+  }
+  .brand h1{
+    margin:0;
+    font-size:19px;
+    font-weight:700;
+    letter-spacing:.01em;
+  }
+  .brand p{
+    margin:6px 0 0;
+    font-size:12.5px;
+    line-height:1.5;
+    color:var(--text-dim);
+  }
+
+  section.panel{
+    background:var(--panel-2);
+    border:1px solid var(--line);
+    border-radius:12px;
+    padding:14px;
+  }
+  section.panel + section.panel{margin-top:0;}
+  .panel h2{
+    margin:0 0 10px;
+    font-size:10.5px;
+    letter-spacing:.09em;
+    text-transform:uppercase;
+    color:var(--text-faint);
+    font-weight:600;
+  }
+
+  .row{display:flex;gap:8px;}
+  .row + .row{margin-top:8px;}
+  .col{flex:1 1 0;min-width:0;}
+
+  button{
+    font-family:inherit;
+    font-size:12.5px;
+    font-weight:600;
+    color:var(--text);
+    background:var(--field);
+    border:1px solid var(--line);
+    border-radius:7px;
+    padding:8px 10px;
+    cursor:pointer;
+    transition:border-color .15s,color .15s,background .15s;
+  }
+  button:hover{border-color:var(--accent);color:var(--accent-strong);}
+  button:focus-visible{outline:2px solid var(--accent);outline-offset:1px;}
+  button:active{transform:translateY(1px);}
+  button.primary{
+    background:var(--accent);
+    border-color:var(--accent);
+    color:var(--accent-ink);
+  }
+  button.primary:hover{background:var(--accent-strong);border-color:var(--accent-strong);color:var(--accent-ink);}
+  button.ghost{background:transparent;}
+  button.toggled{background:var(--alert);border-color:var(--alert);color:var(--alert-ink);}
+  button.toggled:hover{background:var(--alert-strong);border-color:var(--alert-strong);color:var(--alert-ink);}
+  button:disabled{opacity:.4;cursor:not-allowed;}
+  button:disabled:hover{border-color:var(--line);color:var(--text);}
+
+  textarea{
+    width:100%;
+    resize:vertical;
+    background:var(--field);
+    border:1px solid var(--line);
+    border-radius:7px;
+    color:var(--text);
+    font-family:"IBM Plex Mono",monospace;
+    font-size:11px;
+    line-height:1.5;
+    padding:8px;
+  }
+  textarea:focus{outline:none;border-color:var(--accent);}
+  textarea::placeholder{color:var(--text-faint);}
+
+  input[type=file]{display:none;}
+  label.file-btn{display:block;}
+
+  .slider-row{display:flex;flex-direction:column;gap:4px;}
+  .slider-label{
+    display:flex;justify-content:space-between;
+    font-size:12px;color:var(--text-dim);
+  }
+  .slider-label .val{color:var(--accent-strong);font-family:"IBM Plex Mono",monospace;}
+  input[type=range]{
+    -webkit-appearance:none;
+    width:100%;
+    height:4px;
+    border-radius:2px;
+    background:var(--line);
+    outline:none;
+  }
+  input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none;
+    width:14px;height:14px;border-radius:50%;
+    background:var(--accent);
+    border:2px solid var(--accent-strong);
+    cursor:pointer;
+    margin-top:0;
+  }
+  input[type=range]::-moz-range-thumb{
+    width:14px;height:14px;border-radius:50%;
+    background:var(--accent);border:2px solid var(--accent-strong);cursor:pointer;
+  }
+
+  .readout{display:flex;flex-direction:column;gap:9px;}
+  .readout-row{
+    display:flex;
+    justify-content:space-between;
+    align-items:baseline;
+    font-size:12.5px;
+    color:var(--text-dim);
+    gap:10px;
+  }
+  .readout-row .v{
+    font-family:"IBM Plex Mono",monospace;
+    font-size:14px;
+    font-weight:600;
+    color:var(--text);
+  }
+  .readout-row.alert .v{color:var(--alert-strong);}
+  .readout-row .v small{font-size:10.5px;color:var(--text-faint);font-weight:400;}
+
+  .topo-flag{
+    margin-top:2px;
+    display:flex;
+    align-items:center;
+    gap:7px;
+    font-size:11.5px;
+    font-weight:600;
+    letter-spacing:.02em;
+    border-radius:7px;
+    padding:7px 9px;
+    border:1px solid var(--line);
+    color:var(--text-faint);
+  }
+  .topo-flag .dot{width:7px;height:7px;border-radius:50%;background:var(--text-faint);flex:0 0 auto;}
+  .topo-flag.hot{
+    border-color:var(--alert);
+    color:var(--alert-strong);
+    background:rgba(224,121,63,.08);
+  }
+  .topo-flag.hot .dot{background:var(--alert);box-shadow:0 0 8px var(--alert);}
+
+  .hint{font-size:11.5px;color:var(--text-faint);line-height:1.5;margin:8px 0 0;}
+  .divider{height:1px;background:var(--line-soft);margin:2px 0;}
+
+  a.textlink{color:var(--accent-strong);text-decoration:none;border-bottom:1px dotted var(--accent);}
+  a.textlink:hover{color:var(--accent);}
+
+  #copy-status{font-size:11px;color:var(--accent-strong);min-height:14px;display:block;margin-top:6px;}
+
+  @media (max-width:760px){
+    .app{flex-direction:column;}
+    .stage{flex:0 0 46vh;min-height:280px;}
+    .sidebar{
+      width:auto;
+      flex:1 1 auto;
+      border-left:none;
+      border-top:1px solid var(--line);
+    }
+  }
+
+  @media (prefers-reduced-motion:reduce){
+    *{transition:none!important;}
+  }
+</style>
+
+<div class="app">
+  <div class="stage">
+    <div id="canvas-host"></div>
+    <div class="hud">
+      <div class="badge">Drag a Cα to tug the chain<br>Scroll while dragging = push / pull depth<br>Drag empty space = orbit &middot; wheel = zoom</div>
+      <div class="badge" id="residue-count">&mdash;</div>
+    </div>
+    <div class="status-line">
+      <div class="badge" id="hover-badge">no residue selected</div>
+      <div class="badge" id="pin-hint">click a residue while <b>Pin</b> is armed to anchor it</div>
+    </div>
+  </div>
+
+  <div class="sidebar">
+    <div class="brand">
+      <h1>Chain Tug</h1>
+      <p>Hand-sculpt a Cα trace by dragging it through itself. Bond lengths stay fixed while you drag &mdash; nothing stops a loop from crossing another strand, so you can build minimal-RMSD, topology-changing pairs on purpose.</p>
+    </div>
+
+    <section class="panel">
+      <h2>Structure</h2>
+      <div class="row">
+        <button class="col" id="btn-example">Load superhelix</button>
+        <button class="col ghost" id="btn-example-alt">Load helix–loop–helix</button>
+      </div>
+      <div class="row">
+        <label class="col file-btn"><button class="col" type="button" id="btn-file-trigger" style="width:100%;">Open PDB&hellip;</button></label>
+        <input type="file" id="file-input" accept=".pdb,.ent,.txt">
+      </div>
+      <div class="row">
+        <textarea id="pdb-paste" rows="3" placeholder="&hellip;or paste PDB text (ATOM records, Cα only used)"></textarea>
+      </div>
+      <div class="row">
+        <button class="col primary" id="btn-parse-paste">Use pasted PDB</button>
+      </div>
+      <p class="hint" id="structure-hint">Synthetic superhelix (DNA-like) example loaded &mdash; not a deposited structure. Chain is pure geometry, independent of protein.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Tug settings</h2>
+      <div class="slider-row">
+        <div class="slider-label"><span>Reach (residues each side)</span><span class="val" id="val-reach">16</span></div>
+        <input type="range" id="reach" min="1" max="60" value="16">
+      </div>
+      <div class="slider-row" style="margin-top:10px;">
+        <div class="slider-label"><span>Relaxation passes</span><span class="val" id="val-iters">20</span></div>
+        <input type="range" id="iters" min="1" max="40" value="20">
+      </div>
+      <div class="slider-row" style="margin-top:10px;">
+        <div class="slider-label"><span>Local rigidity (helix memory)</span><span class="val" id="val-rigidity">50%</span></div>
+        <input type="range" id="rigidity" min="0" max="100" value="50">
+      </div>
+      <p class="hint" id="drift-hint">Rigidity resists unwinding local bond angles &amp; twist &mdash; 0% drags like a floppy rope, higher keeps helical turns coiled except right at your grab point. Bond-length drift climbing? You've pulled past the local slack &mdash; raise Reach or ease off the drag.</p>
+      <div class="row" style="margin-top:12px;">
+        <button class="col" id="btn-pin">Pin residue: off</button>
+        <button class="col ghost" id="btn-unpin-all">Clear pins</button>
+      </div>
+      <div class="row">
+        <button class="col ghost" id="btn-reset">Reset to loaded</button>
+        <button class="col ghost" id="btn-reframe">Reframe view</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Relax</h2>
+      <div class="slider-row">
+        <div class="slider-label"><span>Min. non-bonded distance</span><span class="val" id="val-mindist">4.0 &Aring;</span></div>
+        <input type="range" id="mindist" min="3.0" max="5.5" step="0.1" value="4.0">
+      </div>
+      <div class="row" style="margin-top:12px;">
+        <button class="col primary" id="btn-relax">Relax touched region</button>
+      </div>
+      <p class="hint" id="relax-status">Only residues you've actually moved (plus a few neighbors) get relaxed &mdash; the rest of the chain stays exactly as loaded.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Readouts</h2>
+      <div class="readout">
+        <div class="readout-row"><span>Cα RMSD to loaded</span><span class="v mono" id="rmsd-val">0.00 <small>&Aring;</small></span></div>
+        <div class="readout-row"><span>TM-score to loaded</span><span class="v mono" id="tm-val">1.000</span></div>
+        <div class="readout-row"><span>Max bond-length drift</span><span class="v mono" id="bond-val">0.00 <small>&Aring;</small></span></div>
+        <div class="readout-row"><span>Max local-shape drift</span><span class="v mono" id="bend-val">0.00 <small>&Aring;</small></span></div>
+        <div class="divider"></div>
+        <div class="readout-row"><span>Writhe, loaded</span><span class="v mono" id="wr-orig">0.00</span></div>
+        <div class="readout-row"><span>Writhe, current</span><span class="v mono" id="wr-curr">0.00</span></div>
+        <div class="readout-row alert"><span>&Delta; writhe (net)</span><span class="v mono" id="wr-delta">0.00</span></div>
+        <div class="readout-row alert"><span>Writhe rearrangement &Sigma;|&Delta;seg|</span><span class="v mono" id="wr-segrearr">0.00</span></div>
+        <div class="topo-flag" id="topo-flag"><span class="dot"></span><span id="topo-flag-text">topology unchanged</span></div>
+      </div>
+      <p class="hint"><b>Writhe metrics:</b> Writhe is the discretized Gauss linking integral (Klenin&ndash;Langowski) computed over all non-adjacent segment pairs. Two ways to measure change:<br/><b>&Delta; writhe (net):</b> Wr(current) &minus; Wr(loaded). Opposite-signed changes can cancel regionally, hiding real crossings.<br/><b>Writhe rearrangement &Sigma;|&Delta;seg|:</b> Sum of absolute segment-pair changes. Never cancels &mdash; shows total topological alteration. Either metric can grow large while RMSD and TM-score stay small, exposing their blindness to topology.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Export Cα coordinates</h2>
+      <div class="row">
+        <button class="col" id="btn-show-orig">Show loaded PDB</button>
+        <button class="col" id="btn-show-curr">Show tugged PDB</button>
+      </div>
+      <div class="row">
+        <textarea id="pdb-out" rows="6" readonly placeholder="Choose loaded or tugged above&hellip;"></textarea>
+      </div>
+      <div class="row">
+        <button class="col primary" id="btn-copy">Copy to clipboard</button>
+      </div>
+      <span id="copy-status"></span>
+      <p class="hint">Feed both files into your RMSD / TM-score tool of choice &mdash; the pair is built to score as near-identical while differing in self-linking.</p>
+    </section>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  // ---------- linear algebra helpers (plain arrays, no THREE dependency) ----------
+
+  function mat3Mul(A,B){
+    const C=[[0,0,0],[0,0,0],[0,0,0]];
+    for(let i=0;i<3;i++)for(let j=0;j<3;j++){
+      let s=0; for(let k=0;k<3;k++) s+=A[i][k]*B[k][j];
+      C[i][j]=s;
+    }
+    return C;
+  }
+  function mat3Transpose(A){
+    return [[A[0][0],A[1][0],A[2][0]],[A[0][1],A[1][1],A[2][1]],[A[0][2],A[1][2],A[2][2]]];
+  }
+  function mat3Det(A){
+    return A[0][0]*(A[1][1]*A[2][2]-A[1][2]*A[2][1])
+         - A[0][1]*(A[1][0]*A[2][2]-A[1][2]*A[2][0])
+         + A[0][2]*(A[1][0]*A[2][1]-A[1][1]*A[2][0]);
+  }
+  // eigenvalues of a symmetric 3x3 matrix (Smith 1961 closed form)
+  function symEigenvalues(A){
+    const p1 = A[0][1]*A[0][1] + A[0][2]*A[0][2] + A[1][2]*A[1][2];
+    if (p1 < 1e-14) {
+      return [A[0][0],A[1][1],A[2][2]].sort((a,b)=>b-a);
+    }
+    const q = (A[0][0]+A[1][1]+A[2][2])/3;
+    const p2 = (A[0][0]-q)**2 + (A[1][1]-q)**2 + (A[2][2]-q)**2 + 2*p1;
+    const p = Math.sqrt(p2/6);
+    const B = [[0,0,0],[0,0,0],[0,0,0]];
+    for(let i=0;i<3;i++)for(let j=0;j<3;j++) B[i][j] = (A[i][j] - (i===j?q:0)) / p;
+    let r = mat3Det(B)/2;
+    r = Math.max(-1, Math.min(1, r));
+    const phi = Math.acos(r)/3;
+    const eig1 = q + 2*p*Math.cos(phi);
+    const eig3 = q + 2*p*Math.cos(phi + 2*Math.PI/3);
+    const eig2 = 3*q - eig1 - eig3;
+    return [eig1, eig2, eig3].sort((a,b)=>b-a);
+  }
+
+  // Kabsch-style minimal RMSD without building the rotation, via singular values of the
+  // cross-covariance matrix H = sum(outer(P_i, Q_i)).
+  function kabschRMSD(P, Q){
+    const n = P.length;
+    if (n === 0) return 0;
+    const cP=[0,0,0], cQ=[0,0,0];
+    for(let i=0;i<n;i++){ for(let k=0;k<3;k++){ cP[k]+=P[i][k]; cQ[k]+=Q[i][k]; } }
+    for(let k=0;k<3;k++){ cP[k]/=n; cQ[k]/=n; }
+
+    let E0 = 0;
+    const H = [[0,0,0],[0,0,0],[0,0,0]];
+    for(let i=0;i<n;i++){
+      const p=[P[i][0]-cP[0],P[i][1]-cP[1],P[i][2]-cP[2]];
+      const q=[Q[i][0]-cQ[0],Q[i][1]-cQ[1],Q[i][2]-cQ[2]];
+      E0 += p[0]*p[0]+p[1]*p[1]+p[2]*p[2] + q[0]*q[0]+q[1]*q[1]+q[2]*q[2];
+      for(let a=0;a<3;a++)for(let b=0;b<3;b++) H[a][b]+=p[a]*q[b];
+    }
+    const HtH = mat3Mul(mat3Transpose(H), H);
+    const eig = symEigenvalues(HtH).map(v=>Math.max(0,v));
+    const s = eig.map(Math.sqrt); // singular values, descending
+    const d = mat3Det(H) >= 0 ? 1 : -1;
+    const msd = Math.max(0, (E0 - 2*(s[0]+s[1]+d*s[2])) / n);
+    return Math.sqrt(msd);
+  }
+
+  // ---------- TM-score ----------
+  // Residue correspondence here is trivial (same chain, same order, no threading needed),
+  // so unlike full TM-align we skip the alignment search and only need its other half: an
+  // outlier-trimmed superposition (plain Kabsch is pulled around by a badly-placed loop; TM's
+  // scoring function is built to shrug that off, so the rotation it optimizes for differs).
+  // Jacobi eigendecomposition of a symmetric 4x4 matrix gives the optimal rotation quaternion
+  // (Kearsley 1989) needed to get the actual rotation, not just RMSD's singular values.
+  function jacobiEigen4(Ain){
+    const n = 4;
+    const A = Ain.map(r=>r.slice());
+    const V = Array.from({length:n},(_,i)=>Array.from({length:n},(_,j)=>i===j?1:0));
+    for (let sweep=0; sweep<60; sweep++){
+      let off = 0;
+      for(let i=0;i<n;i++) for(let j=i+1;j<n;j++) off += A[i][j]*A[i][j];
+      if (off < 1e-24) break;
+      for(let p=0;p<n;p++){
+        for(let q=p+1;q<n;q++){
+          if (Math.abs(A[p][q]) < 1e-18) continue;
+          const theta = (A[q][q]-A[p][p]) / (2*A[p][q]);
+          const t = (theta>=0?1:-1) / (Math.abs(theta) + Math.sqrt(theta*theta+1));
+          const c = 1/Math.sqrt(t*t+1), s = t*c;
+          const app=A[p][p], aqq=A[q][q], apq=A[p][q];
+          A[p][p] = c*c*app - 2*s*c*apq + s*s*aqq;
+          A[q][q] = s*s*app + 2*s*c*apq + c*c*aqq;
+          A[p][q] = 0; A[q][p] = 0;
+          for(let k=0;k<n;k++){
+            if (k===p||k===q) continue;
+            const akp=A[k][p], akq=A[k][q];
+            A[k][p]=c*akp-s*akq; A[p][k]=A[k][p];
+            A[k][q]=s*akp+c*akq; A[q][k]=A[k][q];
+          }
+          for(let k=0;k<n;k++){
+            const vkp=V[k][p], vkq=V[k][q];
+            V[k][p]=c*vkp-s*vkq;
+            V[k][q]=s*vkp+c*vkq;
+          }
+        }
+      }
+    }
+    return { values: [A[0][0],A[1][1],A[2][2],A[3][3]], V };
+  }
+
+  function centroidOf(P){
+    const n=P.length, c=[0,0,0];
+    for(const p of P){ c[0]+=p[0]; c[1]+=p[1]; c[2]+=p[2]; }
+    return [c[0]/n, c[1]/n, c[2]/n];
+  }
+
+  // full Kabsch superposition (rotation + centroids), needed for TM-score unlike kabschRMSD above
+  function kabschTransform(P, Q){
+    const n = P.length;
+    const cP = centroidOf(P), cQ = centroidOf(Q);
+    const Rm = [[0,0,0],[0,0,0],[0,0,0]];
+    for(let k=0;k<n;k++){
+      const qc=[Q[k][0]-cQ[0], Q[k][1]-cQ[1], Q[k][2]-cQ[2]];
+      const pc=[P[k][0]-cP[0], P[k][1]-cP[1], P[k][2]-cP[2]];
+      for(let a=0;a<3;a++) for(let b=0;b<3;b++) Rm[a][b] += qc[a]*pc[b];
+    }
+    const [R00,R01,R02]=Rm[0], [R10,R11,R12]=Rm[1], [R20,R21,R22]=Rm[2];
+    const N = [
+      [R00+R11+R22, R12-R21, R20-R02, R01-R10],
+      [R12-R21, R00-R11-R22, R01+R10, R02+R20],
+      [R20-R02, R01+R10, -R00+R11-R22, R12+R21],
+      [R01-R10, R02+R20, R12+R21, -R00-R11+R22],
+    ];
+    const { values, V } = jacobiEigen4(N);
+    let best = 0;
+    for(let i=1;i<4;i++) if (values[i] > values[best]) best = i;
+    const w=V[0][best], x=V[1][best], y=V[2][best], z=V[3][best];
+    const R = [
+      [1-2*y*y-2*z*z, 2*x*y-2*w*z, 2*x*z+2*w*y],
+      [2*x*y+2*w*z, 1-2*x*x-2*z*z, 2*y*z-2*w*x],
+      [2*x*z-2*w*y, 2*y*z+2*w*x, 1-2*x*x-2*y*y],
+    ];
+    return { R, cP, cQ };
+  }
+
+  function applyTransform(Q, R, cP, cQ){
+    return Q.map(q=>{
+      const qc=[q[0]-cQ[0], q[1]-cQ[1], q[2]-cQ[2]];
+      return [
+        R[0][0]*qc[0]+R[0][1]*qc[1]+R[0][2]*qc[2] + cP[0],
+        R[1][0]*qc[0]+R[1][1]*qc[1]+R[1][2]*qc[2] + cP[1],
+        R[2][0]*qc[0]+R[2][1]*qc[1]+R[2][2]*qc[2] + cP[2],
+      ];
+    });
+  }
+
+  function tmScore(P, Q){
+    const L = P.length;
+    if (L === 0) return 0;
+    const d0 = Math.max(0.5, 1.24*Math.cbrt(L-15) - 1.8);
+    let idx = Array.from({length:L}, (_,i)=>i);
+    let R, cP, cQ;
+    for (let round=0; round<5; round++){
+      const subP = idx.map(i=>P[i]), subQ = idx.map(i=>Q[i]);
+      ({R, cP, cQ} = kabschTransform(subP, subQ));
+      const aligned = applyTransform(Q, R, cP, cQ);
+      const cutoff = d0 * (4 - round*0.7);
+      const kept = [];
+      for(let i=0;i<L;i++){
+        const dx=P[i][0]-aligned[i][0], dy=P[i][1]-aligned[i][1], dz=P[i][2]-aligned[i][2];
+        if (Math.hypot(dx,dy,dz) < cutoff) kept.push(i);
+      }
+      if (kept.length < 4) break;
+      idx = kept;
+    }
+    const aligned = applyTransform(Q, R, cP, cQ);
+    let sum = 0;
+    for(let i=0;i<L;i++){
+      const dx=P[i][0]-aligned[i][0], dy=P[i][1]-aligned[i][1], dz=P[i][2]-aligned[i][2];
+      const d = Math.hypot(dx,dy,dz);
+      sum += 1/(1+(d/d0)*(d/d0));
+    }
+    return sum/L;
+  }
+
+  // ---------- writhe (Klenin & Langowski, 2000 segment formula) ----------
+
+  function sub(a,b){return [a[0]-b[0],a[1]-b[1],a[2]-b[2]];}
+  function cross(a,b){return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];}
+  function dot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+  function norm(a){const l=Math.hypot(a[0],a[1],a[2])||1e-12; return [a[0]/l,a[1]/l,a[2]/l];}
+  function clamp1(x){return Math.max(-1,Math.min(1,x));}
+
+  function segmentPairWrithe(r1,r2,r3,r4){
+    const r13=sub(r3,r1), r14=sub(r4,r1), r23=sub(r3,r2), r24=sub(r4,r2);
+    const n1=norm(cross(r13,r14));
+    const n2=norm(cross(r14,r24));
+    const n3=norm(cross(r24,r23));
+    const n4=norm(cross(r23,r13));
+    const omega = Math.asin(clamp1(dot(n1,n2))) + Math.asin(clamp1(dot(n2,n3)))
+                + Math.asin(clamp1(dot(n3,n4))) + Math.asin(clamp1(dot(n4,n1)));
+    const r34=sub(r4,r3), r12=sub(r2,r1);
+    const sign = dot(cross(r34,r12), r13) >= 0 ? 1 : -1;
+    return sign * omega / (4*Math.PI);
+  }
+
+  function computeWrithe(points){
+    const n = points.length;
+    let wr = 0;
+    for(let i=0;i<n-1;i++){
+      for(let j=i+2;j<n-1;j++){
+        wr += segmentPairWrithe(points[i], points[i+1], points[j], points[j+1]);
+      }
+    }
+    return 2*wr; // each unordered non-adjacent pair contributes twice to the Gauss integral
+  }
+
+  // Compares writhe two ways between the SAME chain (same indexing) in two conformations:
+  //   netDelta   = Wr(b) - Wr(a)                     -- can partially cancel between regions
+  //   segRearr   = sum over every segment pair of |Omega_ij(b) - Omega_ij(a)|  -- never cancels,
+  //                so it stays large even when opposite-signed local changes hide in netDelta
+  function writheDetail(a, b){
+    const n = a.length;
+    let totalA = 0, totalB = 0, segRearr = 0;
+    for(let i=0;i<n-1;i++){
+      for(let j=i+2;j<n-1;j++){
+        const wA = segmentPairWrithe(a[i], a[i+1], a[j], a[j+1]);
+        const wB = segmentPairWrithe(b[i], b[i+1], b[j], b[j+1]);
+        totalA += wA; totalB += wB;
+        segRearr += Math.abs(wB - wA);
+      }
+    }
+    return { totalA: 2*totalA, totalB: 2*totalB, netDelta: 2*(totalB-totalA), segRearr: 2*segRearr };
+  }
+
+  // ---------- PDB parsing / writing (Cα only) ----------
+
+  function parsePDBCA(text){
+    const pts = [];
+    let firstChain = null;
+    const lines = text.split(/\r?\n/);
+    for(const line of lines){
+      if (line.slice(0,4) !== "ATOM") continue;
+      const atomName = line.slice(12,16).trim();
+      if (atomName !== "CA") continue;
+      const altLoc = line[16];
+      if (altLoc !== " " && altLoc !== "A" && altLoc !== "") continue;
+      const chain = line[21];
+      if (firstChain === null) firstChain = chain;
+      if (chain !== firstChain) continue;
+      const x = parseFloat(line.slice(30,38));
+      const y = parseFloat(line.slice(38,46));
+      const z = parseFloat(line.slice(46,54));
+      if (Number.isNaN(x) || Number.isNaN(y) || Number.isNaN(z)) continue;
+      pts.push([x,y,z]);
+    }
+    return pts;
+  }
+
+  function toPDB(points, label){
+    const lines = [];
+    lines.push("REMARK   "+label);
+    for(let i=0;i<points.length;i++){
+      const [x,y,z] = points[i];
+      const serial = i+1, resSeq = i+1;
+      lines.push(
+        "ATOM  " + String(serial).padStart(5," ") + "  CA  GLY A" +
+        String(resSeq).padStart(4," ") + "    " +
+        x.toFixed(3).padStart(8," ") + y.toFixed(3).padStart(8," ") + z.toFixed(3).padStart(8," ") +
+        "  1.00  0.00           C"
+      );
+    }
+    lines.push("TER");
+    lines.push("END");
+    return lines.join("\n");
+  }
+
+  // ---------- synthetic examples: various topologies ----------
+
+  function buildSuperhelix(){
+    // DNA-like superhelix: a helix whose axis is itself helical
+    // This structure has significant writhe and demonstrates topology well
+    const pts = [];
+    const deg = Math.PI/180;
+
+    const nRes = 65;
+    const outerRadius = 8.5;      // superhelix radius
+    const innerRadius = 2.3;      // inner helix radius
+    const superTwist = 2*Math.PI / 24;  // superhelix completes in ~24 residues
+    const innerTwist = 100 * deg; // inner helix twist per residue
+
+    for(let i = 0; i < nRes; i++){
+      // stretch along y (superhelix axis)
+      const y = (i / (nRes-1)) * 50 - 25;
+
+      // azimuthal angle around the superhelix
+      const phase = i * superTwist;
+
+      // axis direction of the inner helix (tangent to superhelix)
+      const axisX = outerRadius * Math.cos(phase);
+      const axisZ = outerRadius * Math.sin(phase);
+
+      // position on inner helix (relative to axis)
+      const innerPhase = i * innerTwist;
+      const x = axisX + innerRadius * Math.cos(innerPhase);
+      const z = axisZ + innerRadius * Math.sin(innerPhase);
+
+      pts.push([x, y, z]);
+    }
+
+    return resample(pts);
+  }
+
+  function buildExample(){
+    return buildSuperhelix();
+  }
+
+  // legacy: old helix-loop-helix for reference
+  function buildHelixLoopHelix(){
+    const pts = [];
+    const deg = Math.PI/180;
+
+    // helix 1: 25 residues, axis along +y, centred at x=-4.5
+    const h1n = 25, radius = 2.3, rise = 1.5, twist = 100*deg;
+    for(let i=0;i<h1n;i++){
+      const a = i*twist;
+      pts.push([-4.5 + radius*Math.cos(a), i*rise - 20, radius*Math.sin(a)]);
+    }
+
+    // connecting loop: 12 residues, a wide arc swinging up and across toward helix 2's face
+    const loopN = 12;
+    const pStart = pts[pts.length-1];
+    const pEndTarget = [4.5 + radius, (h1n-1)*rise - 20 + 8*rise, 0]; // near top of helix 2, offset in x
+    for(let i=1;i<=loopN;i++){
+      const t = i/(loopN+1);
+      const arc = Math.sin(Math.PI*t);
+      const x = pStart[0] + (pEndTarget[0]-pStart[0])*t;
+      const y = pStart[1] + (pEndTarget[1]-pStart[1])*t + arc*3.0;
+      const z = pStart[2] + (pEndTarget[2]-pStart[2])*t + arc*9.0;
+      pts.push([x,y,z]);
+    }
+
+    // helix 2: 25 residues, antiparallel to helix 1, centred at x=+4.5, running -y
+    const h2n = 25;
+    const h2top = pts[pts.length-1];
+    for(let i=0;i<h2n;i++){
+      const a = i*twist + Math.PI;
+      pts.push([4.5 + radius*Math.cos(a), h2top[1] - i*rise, radius*Math.sin(a)]);
+    }
+
+    // short C-terminal tail curling away, for visual interest
+    const tailN = 8;
+    const tStart = pts[pts.length-1];
+    for(let i=1;i<=tailN;i++){
+      const a = i*70*deg;
+      pts.push([tStart[0] + i*1.2, tStart[1] - i*1.1, tStart[2] + 3.5*Math.sin(a)]);
+    }
+
+    return resample(pts);
+  }
+
+  // smooth a raw point path into roughly-uniform ~3.8 A steps via arclength resampling
+  function resample(raw){
+    const target = 3.82;
+    const out = [raw[0].slice()];
+    let acc = 0; // distance already accumulated toward the next sample, carried from prior segments
+    for(let i=1;i<raw.length;i++){
+      const a = raw[i-1], b = raw[i];
+      const segLen = Math.hypot(b[0]-a[0], b[1]-a[1], b[2]-a[2]);
+      let pos = 0; // distance consumed within this segment
+      while (true){
+        const distToNext = target - acc;
+        if (pos + distToNext > segLen) break;
+        pos += distToNext;
+        const t = pos/segLen;
+        out.push([a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t, a[2]+(b[2]-a[2])*t]);
+        acc = 0;
+      }
+      acc += (segLen - pos);
+    }
+    return out;
+  }
+
+  // ================= application state =================
+
+  const state = {
+    loaded: [],      // original / loaded coordinates, array of [x,y,z]
+    points: [],       // live THREE.Vector3 array, mutated by tugging
+    bondLengths: [],  // rest length for (i, i+1) -- pseudo bond length
+    bendLengths: [],  // rest length for (i, i+2) -- encodes pseudo bond angle
+    twistLengths: [], // rest length for (i, i+3) -- encodes pseudo dihedral / helical twist
+    pinned: [],
+    dragIndex: -1,
+    pinArmed: false,
+    wrOrig: 0,
+    wrCurr: 0,
+  };
+
+  function loadStructure(rawPts, hintText){
+    if (!rawPts || rawPts.length < 4) { alert("Need at least 4 Cα atoms to build a chain."); return; }
+    state.loaded = rawPts.map(p=>p.slice());
+    state.points = rawPts.map(p=>new THREE.Vector3(p[0],p[1],p[2]));
+    const n = state.points.length;
+    state.bondLengths = [];
+    for(let i=0;i<n-1;i++) state.bondLengths.push(state.points[i].distanceTo(state.points[i+1]));
+    state.bendLengths = [];
+    for(let i=0;i<n-2;i++) state.bendLengths.push(state.points[i].distanceTo(state.points[i+2]));
+    state.twistLengths = [];
+    for(let i=0;i<n-3;i++) state.twistLengths.push(state.points[i].distanceTo(state.points[i+3]));
+    state.pinned = new Array(state.points.length).fill(false);
+    state.dragIndex = -1;
+    state.wrOrig = computeWrithe(state.loaded);
+    state.wrCurr = state.wrOrig;
+    document.getElementById("structure-hint").textContent = hintText;
+    document.getElementById("residue-count").textContent = state.points.length + " residues";
+    document.getElementById("pdb-out").value = "";
+    document.getElementById("copy-status").textContent = "";
+    document.getElementById("relax-status").textContent = "Only residues you've actually moved (plus a few neighbors) get relaxed — the rest of the chain stays exactly as loaded.";
+    rebuildViz();
+    updateReadouts(true);
+    reframeCamera();
+  }
+
+  // ================= three.js viewport =================
+
+  const host = document.getElementById("canvas-host");
+  const renderer = new THREE.WebGLRenderer({antialias:true, alpha:false});
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1, 2));
+  host.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x070a09);
+  scene.fog = new THREE.Fog(0x070a09, 60, 220);
+
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 2000);
+
+  scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+  const key = new THREE.DirectionalLight(0xffffff, 0.9);
+  key.position.set(30, 50, 40);
+  scene.add(key);
+  const rim = new THREE.DirectionalLight(0x2bb3a0, 0.35);
+  rim.position.set(-40,-20,-30);
+  scene.add(rim);
+
+  const chainGroup = new THREE.Group();
+  scene.add(chainGroup);
+
+  let backboneLine = null;
+  let atomMeshes = [];
+  const sphereGeo = new THREE.SphereGeometry(0.62, 10, 8);
+  const dragSphereGeo = new THREE.SphereGeometry(0.95, 12, 10);
+
+  function colorForIndex(i, n){
+    // spectrum from teal (N-term) to rust (C-term), matching the accent palette
+    const t = n<=1 ? 0 : i/(n-1);
+    const hue = (198 - t*158)/360; // 198deg teal-blue -> 40deg rust, in [0,1] hue units
+    const c = new THREE.Color();
+    c.setHSL(hue, 0.62, 0.52);
+    return c;
+  }
+
+  function rebuildViz(){
+    chainGroup.clear();
+    atomMeshes = [];
+    const n = state.points.length;
+
+    const positions = new Float32Array(n*3);
+    for(let i=0;i<n;i++){ positions[i*3]=state.points[i].x; positions[i*3+1]=state.points[i].y; positions[i*3+2]=state.points[i].z; }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.LineBasicMaterial({color:0x2bb3a0, transparent:true, opacity:0.85});
+    backboneLine = new THREE.Line(geo, mat);
+    chainGroup.add(backboneLine);
+
+    for(let i=0;i<n;i++){
+      const m = new THREE.Mesh(sphereGeo, new THREE.MeshStandardMaterial({
+        color: colorForIndex(i,n), roughness:0.5, metalness:0.15, emissive:0x000000
+      }));
+      m.position.copy(state.points[i]);
+      m.userData.index = i;
+      chainGroup.add(m);
+      atomMeshes.push(m);
+    }
+    syncAtomStyles();
+  }
+
+  function syncPositionsToViz(){
+    const n = state.points.length;
+    const arr = backboneLine.geometry.attributes.position.array;
+    for(let i=0;i<n;i++){ arr[i*3]=state.points[i].x; arr[i*3+1]=state.points[i].y; arr[i*3+2]=state.points[i].z; }
+    backboneLine.geometry.attributes.position.needsUpdate = true;
+    backboneLine.geometry.computeBoundingSphere();
+    for(let i=0;i<n;i++) atomMeshes[i].position.copy(state.points[i]);
+  }
+
+  function syncAtomStyles(){
+    const n = atomMeshes.length;
+    for(let i=0;i<n;i++){
+      const mesh = atomMeshes[i];
+      const isPinned = state.pinned[i];
+      const isDragging = i === state.dragIndex;
+      mesh.geometry = isDragging ? dragSphereGeo : sphereGeo;
+      if (isDragging){
+        mesh.material.color.set(0x5fe0c9);
+        mesh.material.emissive.set(0x1c5c50);
+      } else if (isPinned){
+        mesh.material.color.set(0xffffff);
+        mesh.material.emissive.set(0x554422);
+      } else {
+        mesh.material.color.copy(colorForIndex(i,n));
+        mesh.material.emissive.set(0x000000);
+      }
+    }
+  }
+
+  // ---- custom orbit camera ----
+  const orbit = { target:new THREE.Vector3(0,0,0), radius:60, theta:0.32, phi:1.3 };
+  function updateCamera(){
+    const {target, radius, theta, phi} = orbit;
+    camera.position.set(
+      target.x + radius*Math.sin(phi)*Math.sin(theta),
+      target.y + radius*Math.cos(phi),
+      target.z + radius*Math.sin(phi)*Math.cos(theta)
+    );
+    camera.lookAt(target);
+  }
+
+  function reframeCamera(){
+    const n = state.points.length;
+    if (n === 0) return;
+    const box = new THREE.Box3();
+    for(const p of state.points) box.expandByPoint(p);
+    const center = box.getCenter(new THREE.Vector3());
+    const boundingRadius = box.getSize(new THREE.Vector3()).length() / 2;
+    const halfFov = THREE.MathUtils.degToRad(camera.fov / 2);
+    orbit.target.copy(center);
+    orbit.radius = Math.max(15, (boundingRadius / Math.sin(halfFov)) * 1.15);
+    updateCamera();
+  }
+
+  function resize(){
+    const w = host.clientWidth, h = host.clientHeight;
+    if (w===0||h===0) return;
+    renderer.setSize(w,h,false);
+    camera.aspect = w/h;
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener("resize", resize);
+
+  // ================= interaction =================
+
+  const raycaster = new THREE.Raycaster();
+  raycaster.params.Line.threshold = 0.4;
+  const pointerNDC = new THREE.Vector2();
+  const dragPlane = new THREE.Plane();
+  const planeHit = new THREE.Vector3();
+  let activePointerId = null;
+  let mode = "idle"; // idle | orbit | drag
+  let lastX = 0, lastY = 0;
+  let dragDepthOffset = 0;
+  let dragBasePlanePoint = new THREE.Vector3();
+  let dragNormal = new THREE.Vector3();
+
+  function setPointerNDC(evt){
+    const rect = renderer.domElement.getBoundingClientRect();
+    pointerNDC.x = ((evt.clientX - rect.left) / rect.width) * 2 - 1;
+    pointerNDC.y = -((evt.clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+  function pickAtom(evt){
+    setPointerNDC(evt);
+    raycaster.setFromCamera(pointerNDC, camera);
+    const hits = raycaster.intersectObjects(atomMeshes, false);
+    return hits.length ? hits[0].object.userData.index : -1;
+  }
+
+  function updateHoverBadge(idx){
+    const el = document.getElementById("hover-badge");
+    el.innerHTML = idx>=0 ? "residue <b>"+idx+"</b> &middot; C&alpha;" : "no residue selected";
+  }
+
+  renderer.domElement.addEventListener("pointerdown", (evt)=>{
+    if (state.points.length === 0) return;
+    activePointerId = evt.pointerId;
+    renderer.domElement.setPointerCapture(activePointerId);
+    lastX = evt.clientX; lastY = evt.clientY;
+
+    const idx = pickAtom(evt);
+    if (idx >= 0){
+      if (state.pinArmed){
+        state.pinned[idx] = !state.pinned[idx];
+        syncAtomStyles();
+        mode = "idle";
+        return;
+      }
+      mode = "drag";
+      state.dragIndex = idx;
+      dragDepthOffset = 0;
+      dragNormal.copy(camera.getWorldDirection(new THREE.Vector3()));
+      dragBasePlanePoint.copy(state.points[idx]);
+      dragPlane.setFromNormalAndCoplanarPoint(dragNormal, dragBasePlanePoint);
+      syncAtomStyles();
+    } else {
+      mode = "orbit";
+    }
+  });
+
+  renderer.domElement.addEventListener("pointermove", (evt)=>{
+    if (activePointerId === null){
+      const idx = pickAtom(evt);
+      updateHoverBadge(idx);
+      renderer.domElement.style.cursor = idx>=0 ? "grab" : "default";
+      return;
+    }
+    const dx = evt.clientX - lastX, dy = evt.clientY - lastY;
+    lastX = evt.clientX; lastY = evt.clientY;
+
+    if (mode === "orbit"){
+      orbit.theta -= dx * 0.006;
+      orbit.phi = Math.max(0.08, Math.min(Math.PI-0.08, orbit.phi - dy*0.006));
+      updateCamera();
+    } else if (mode === "drag"){
+      setPointerNDC(evt);
+      raycaster.setFromCamera(pointerNDC, camera);
+      const planePoint = new THREE.Vector3().copy(dragBasePlanePoint).addScaledVector(dragNormal, dragDepthOffset);
+      dragPlane.setFromNormalAndCoplanarPoint(dragNormal, planePoint);
+      if (raycaster.ray.intersectPlane(dragPlane, planeHit)){
+        tug(state.dragIndex, planeHit);
+        syncPositionsToViz();
+        updateReadouts(false);
+      }
+    }
+  });
+
+  function endPointer(evt){
+    if (activePointerId === null) return;
+    try{ renderer.domElement.releasePointerCapture(activePointerId); }catch(e){}
+    activePointerId = null;
+    if (mode === "drag"){
+      state.dragIndex = -1;
+      syncAtomStyles();
+      updateReadouts(true);
+    }
+    mode = "idle";
+  }
+  renderer.domElement.addEventListener("pointerup", endPointer);
+  renderer.domElement.addEventListener("pointercancel", endPointer);
+  renderer.domElement.addEventListener("pointerleave", (evt)=>{ if(activePointerId===null) updateHoverBadge(-1); });
+
+  renderer.domElement.addEventListener("wheel", (evt)=>{
+    evt.preventDefault();
+    if (mode === "drag"){
+      dragDepthOffset -= evt.deltaY * 0.05;
+    } else {
+      orbit.radius = Math.max(6, Math.min(600, orbit.radius * (1 + evt.deltaY*0.001)));
+      updateCamera();
+    }
+  }, {passive:false});
+
+  // ---- position-based-dynamics tug solver ----
+  // Three families of distance constraint, all referenced to the loaded structure:
+  //   (i, i+1) pseudo bond length   -- enforced at full strength, this must hold
+  //   (i, i+2) pseudo bond angle    -- soft, scaled by rigidity: resists local unwinding
+  //   (i, i+3) pseudo dihedral/twist -- soft, scaled by rigidity*0.7: resists losing helical handedness
+  const _delta = new THREE.Vector3();
+  function applyDistanceConstraint(a, b, rest, invA, invB, fraction){
+    _delta.subVectors(b,a);
+    const dist = _delta.length();
+    if (dist < 1e-6) return;
+    const wSum = invA+invB;
+    if (wSum === 0) return;
+    const c = (dist - rest) * fraction;
+    const n1 = _delta.multiplyScalar(1/dist);
+    if (invA>0) a.addScaledVector(n1,  (invA/wSum)*c);
+    if (invB>0) b.addScaledVector(n1, -(invB/wSum)*c);
+  }
+
+  function tug(dragIndex, targetPos){
+    const pts = state.points;
+    const n = pts.length;
+    const reach = parseInt(document.getElementById("reach").value, 10);
+    const iterations = parseInt(document.getElementById("iters").value, 10);
+    const rigidity = parseInt(document.getElementById("rigidity").value, 10) / 100;
+    const lo = Math.max(0, dragIndex - reach);
+    const hi = Math.min(n-1, dragIndex + reach);
+
+    function invMass(i){
+      if (i === dragIndex) return 0;
+      if (state.pinned[i]) return 0;
+      if (i === lo && lo > 0) return 0;
+      if (i === hi && hi < n-1) return 0;
+      return 1;
+    }
+
+    pts[dragIndex].copy(targetPos);
+
+    for(let it=0; it<iterations; it++){
+      for(let i=lo;i<hi;i++){
+        applyDistanceConstraint(pts[i], pts[i+1], state.bondLengths[i], invMass(i), invMass(i+1), 1.0);
+      }
+      if (rigidity > 0){
+        for(let i=lo;i<=hi-2;i++){
+          applyDistanceConstraint(pts[i], pts[i+2], state.bendLengths[i], invMass(i), invMass(i+2), rigidity);
+        }
+        for(let i=lo;i<=hi-3;i++){
+          applyDistanceConstraint(pts[i], pts[i+3], state.twistLengths[i], invMass(i), invMass(i+3), rigidity*0.7);
+        }
+      }
+    }
+  }
+
+  // ---- relax: settle only the residues that have actually moved, respecting a minimum
+  // non-bonded distance so the result can't leave clashing/overlapping atoms behind ----
+
+  function findTouchedClusters(buffer, eps, clusterGap){
+    const pts = state.points, loaded = state.loaded, n = pts.length;
+    const touched = [];
+    for(let i=0;i<n;i++){
+      const dx=pts[i].x-loaded[i][0], dy=pts[i].y-loaded[i][1], dz=pts[i].z-loaded[i][2];
+      if (Math.hypot(dx,dy,dz) > eps) touched.push(i);
+    }
+    if (touched.length === 0) return [];
+    const clusters = [];
+    let curStart = touched[0], curEnd = touched[0];
+    for(let k=1;k<touched.length;k++){
+      if (touched[k] - curEnd <= clusterGap){ curEnd = touched[k]; }
+      else { clusters.push([curStart,curEnd]); curStart=touched[k]; curEnd=touched[k]; }
+    }
+    clusters.push([curStart,curEnd]);
+    return clusters.map(([s,e])=>[Math.max(0,s-buffer), Math.min(n-1,e+buffer)]);
+  }
+
+  function relaxCluster(lo, hi, iterations, rigidity, minDist, repFraction){
+    const pts = state.points, n = pts.length;
+    function invMass(i){
+      if (state.pinned[i]) return 0;
+      if (i === lo && lo > 0) return 0;
+      if (i === hi && hi < n-1) return 0;
+      if (i < lo || i > hi) return 0;
+      return 1;
+    }
+    for(let it=0; it<iterations; it++){
+      for(let i=lo;i<hi;i++) applyDistanceConstraint(pts[i], pts[i+1], state.bondLengths[i], invMass(i), invMass(i+1), 1.0);
+      for(let i=lo;i<=hi-2;i++) applyDistanceConstraint(pts[i], pts[i+2], state.bendLengths[i], invMass(i), invMass(i+2), rigidity);
+      for(let i=lo;i<=hi-3;i++) applyDistanceConstraint(pts[i], pts[i+3], state.twistLengths[i], invMass(i), invMass(i+3), rigidity*0.7);
+      // minimum-distance (steric) repulsion: every movable residue vs. the whole chain,
+      // skipping close-in-sequence neighbors already governed by the constraints above
+      for(let i=lo;i<=hi;i++){
+        const invI = invMass(i);
+        if (invI === 0) continue;
+        for(let j=0;j<n;j++){
+          if (Math.abs(i-j) < 4) continue;
+          const d = pts[i].distanceTo(pts[j]);
+          if (d < minDist) applyDistanceConstraint(pts[i], pts[j], minDist, invI, invMass(j), repFraction);
+        }
+      }
+    }
+  }
+
+  function relaxTouched(){
+    const clusters = findTouchedClusters(3, 0.05, 6);
+    const status = document.getElementById("relax-status");
+    if (clusters.length === 0){
+      status.textContent = "Nothing to relax yet — tug a residue first.";
+      return;
+    }
+    const minDist = parseFloat(document.getElementById("mindist").value);
+    for(const [lo,hi] of clusters){
+      relaxCluster(lo, hi, 150, 1.0, minDist, 0.8);
+    }
+    syncPositionsToViz();
+    updateReadouts(true);
+    const ranges = clusters.map(([lo,hi])=>`${lo}–${hi}`).join(", ");
+    const totalResidues = clusters.reduce((s,[lo,hi])=>s+(hi-lo+1),0);
+    status.textContent = `Relaxed residues ${ranges} (${totalResidues} total).`;
+  }
+
+  // ================= readouts =================
+
+  function updateReadouts(includeWrithe){
+    const P = state.loaded;
+    const Q = state.points.map(v=>[v.x,v.y,v.z]);
+    const rmsd = kabschRMSD(P, Q);
+    document.getElementById("rmsd-val").innerHTML = rmsd.toFixed(2) + ' <small>Å</small>';
+
+    const tm = tmScore(P, Q);
+    document.getElementById("tm-val").textContent = tm.toFixed(3);
+
+    let maxDev = 0;
+    for(let i=0;i<state.bondLengths.length;i++){
+      const d = state.points[i].distanceTo(state.points[i+1]);
+      maxDev = Math.max(maxDev, Math.abs(d - state.bondLengths[i]));
+    }
+    document.getElementById("bond-val").innerHTML = maxDev.toFixed(3) + ' <small>Å</small>';
+
+    let maxBend = 0;
+    for(let i=0;i<state.bendLengths.length;i++){
+      const d = state.points[i].distanceTo(state.points[i+2]);
+      maxBend = Math.max(maxBend, Math.abs(d - state.bendLengths[i]));
+    }
+    document.getElementById("bend-val").innerHTML = maxBend.toFixed(3) + ' <small>Å</small>';
+
+    if (includeWrithe){
+      const wd = writheDetail(P, Q);
+      state.wrCurr = wd.totalB;
+      document.getElementById("wr-orig").textContent = wd.totalA.toFixed(2);
+      document.getElementById("wr-curr").textContent = wd.totalB.toFixed(2);
+      document.getElementById("wr-delta").textContent = (wd.netDelta>=0?"+":"") + wd.netDelta.toFixed(2);
+      document.getElementById("wr-segrearr").textContent = wd.segRearr.toFixed(2);
+
+      const flag = document.getElementById("topo-flag");
+      const flagText = document.getElementById("topo-flag-text");
+      if (Math.abs(wd.netDelta) > 0.5 || wd.segRearr > 0.5){
+        flag.classList.add("hot");
+        flagText.textContent = "likely topology change (net |ΔWr|=" + Math.abs(wd.netDelta).toFixed(2) + ", rearrangement=" + wd.segRearr.toFixed(2) + ") while RMSD is only " + rmsd.toFixed(2) + " Å";
+      } else {
+        flag.classList.remove("hot");
+        flagText.textContent = "topology reads as unchanged so far";
+      }
+    }
+  }
+
+  // ================= UI wiring =================
+
+  document.getElementById("reach").addEventListener("input", (e)=>{
+    document.getElementById("val-reach").textContent = e.target.value;
+  });
+  document.getElementById("iters").addEventListener("input", (e)=>{
+    document.getElementById("val-iters").textContent = e.target.value;
+  });
+  document.getElementById("rigidity").addEventListener("input", (e)=>{
+    document.getElementById("val-rigidity").textContent = e.target.value + "%";
+  });
+  document.getElementById("mindist").addEventListener("input", (e)=>{
+    document.getElementById("val-mindist").textContent = parseFloat(e.target.value).toFixed(1) + " Å";
+  });
+  document.getElementById("btn-relax").addEventListener("click", relaxTouched);
+
+  document.getElementById("btn-example").addEventListener("click", ()=>{
+    loadStructure(buildExample(), "Synthetic superhelix (DNA-like topology) loaded. Total writhe is substantial; unwind/rewind sections to test RMSD/TM blindness to topology change.");
+  });
+  document.getElementById("btn-example-alt").addEventListener("click", ()=>{
+    loadStructure(buildHelixLoopHelix(), "Synthetic helix–loop–helix example loaded — not a deposited structure. Simpler topology for interactive deformation.");
+  });
+
+  document.getElementById("btn-file-trigger").addEventListener("click", ()=>{
+    document.getElementById("file-input").click();
+  });
+  document.getElementById("file-input").addEventListener("change", (e)=>{
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const pts = parsePDBCA(String(reader.result));
+      if (pts.length < 4) { alert("Couldn't find enough ATOM / CA records in that file."); return; }
+      loadStructure(pts, "Loaded from “" + file.name + "” — " + pts.length + " Cα atoms (first chain only).");
+    };
+    reader.readAsText(file);
+  });
+
+  document.getElementById("btn-parse-paste").addEventListener("click", ()=>{
+    const text = document.getElementById("pdb-paste").value;
+    const pts = parsePDBCA(text);
+    if (pts.length < 4) { alert("Couldn't find enough ATOM / CA records in the pasted text."); return; }
+    loadStructure(pts, "Loaded from pasted PDB text — " + pts.length + " Cα atoms (first chain only).");
+  });
+
+  document.getElementById("btn-pin").addEventListener("click", (e)=>{
+    state.pinArmed = !state.pinArmed;
+    e.target.textContent = "Pin residue: " + (state.pinArmed ? "on" : "off");
+    e.target.classList.toggle("toggled", state.pinArmed);
+  });
+  document.getElementById("btn-unpin-all").addEventListener("click", ()=>{
+    state.pinned.fill(false);
+    syncAtomStyles();
+  });
+
+  document.getElementById("btn-reset").addEventListener("click", ()=>{
+    state.points = state.loaded.map(p=>new THREE.Vector3(p[0],p[1],p[2]));
+    state.pinned.fill(false);
+    document.getElementById("relax-status").textContent = "Only residues you've actually moved (plus a few neighbors) get relaxed — the rest of the chain stays exactly as loaded.";
+    rebuildViz();
+    updateReadouts(true);
+  });
+  document.getElementById("btn-reframe").addEventListener("click", reframeCamera);
+
+  document.getElementById("btn-show-orig").addEventListener("click", ()=>{
+    document.getElementById("pdb-out").value = toPDB(state.loaded, "Chain Tug - loaded structure");
+  });
+  document.getElementById("btn-show-curr").addEventListener("click", ()=>{
+    document.getElementById("pdb-out").value = toPDB(state.points.map(v=>[v.x,v.y,v.z]), "Chain Tug - tugged structure");
+  });
+  document.getElementById("btn-copy").addEventListener("click", async ()=>{
+    const box = document.getElementById("pdb-out");
+    const status = document.getElementById("copy-status");
+    if (!box.value){ status.textContent = "Nothing to copy yet — show a structure first."; return; }
+    box.focus(); box.select();
+    try{
+      await navigator.clipboard.writeText(box.value);
+      status.textContent = "Copied to clipboard.";
+    }catch(e){
+      const ok = document.execCommand && document.execCommand("copy");
+      status.textContent = ok ? "Copied to clipboard." : "Clipboard blocked here — text is selected, press Ctrl/Cmd+C.";
+    }
+  });
+
+  // ================= boot =================
+
+  function animate(){
+    requestAnimationFrame(animate);
+    renderer.render(scene, camera);
+  }
+
+  function start(){
+    resize();
+    updateCamera();
+    loadStructure(buildExample(), "Synthetic superhelix (DNA-like topology) loaded. Total writhe is substantial; unwind/rewind sections to test RMSD/TM blindness to topology change.");
+    animate();
+  }
+
+  start();
+})();
+</script>
